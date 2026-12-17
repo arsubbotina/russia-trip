@@ -128,5 +128,5 @@ def recommend(city, windows, interests, note, places, transfers, budget, people,
     except (HTTPError, URLError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         if getattr(exc, "code", None) == 429:
             raise ModelLimitReached from None
-        LOGGER.warning("AI request failed via %s: %s %s", selected, type(exc).__name__, getattr(exc, "code", ""))
+        LOGGER.exception("AI request failed via %s", selected)
         raise ModelUnavailable from None
