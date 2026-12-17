@@ -1,6 +1,3 @@
--- База данных сайта Russia Trip: Москва, Санкт-Петербург, Казань (SQLite)
--- Таблицы: cities, categories, places, tags, place_tags, place_distances, users, trip_requests, routes, route_items
--- Представления: popular_routes, route_details, nearby_places, route_legs
 BEGIN TRANSACTION;
 CREATE TABLE categories (
     id        INTEGER PRIMARY KEY,
@@ -16,7 +13,7 @@ INSERT INTO "categories" VALUES(7,'Шопинг');
 CREATE TABLE cities (
     id        INTEGER PRIMARY KEY,
     name      TEXT NOT NULL UNIQUE,
-    lat       REAL NOT NULL,          -- центр города
+    lat       REAL NOT NULL,          
     lon       REAL NOT NULL
 , tagline TEXT, photo TEXT, sort_order INTEGER, aliases TEXT);
 INSERT INTO "cities" VALUES(1,'Москва',55.7558,37.6173,'Красная площадь','assets/moscow-1400.jpg',1,'мск');
@@ -25,8 +22,8 @@ INSERT INTO "cities" VALUES(3,'Казань',55.7887,49.1221,'Мечеть Ку�
 CREATE TABLE place_distances (
     place_a     INTEGER NOT NULL REFERENCES places(id),
     place_b     INTEGER NOT NULL REFERENCES places(id),
-    distance_km REAL    NOT NULL,   -- по прямой
-    walk_min    INTEGER NOT NULL,   -- оценка пешком: прямая x1.3, 5 км/ч
+    distance_km REAL    NOT NULL,   
+    walk_min    INTEGER NOT NULL,   
     PRIMARY KEY (place_a, place_b)
 );
 INSERT INTO "place_distances" VALUES(1,2,0.3,5);
@@ -705,15 +702,15 @@ CREATE TABLE places (
     category_id   INTEGER NOT NULL REFERENCES categories(id),
     name          TEXT NOT NULL,
     description   TEXT,
-    lat           REAL NOT NULL,      -- широта (для расчёта расстояний и карты)
-    lon           REAL NOT NULL,      -- долгота
-    visit_minutes INTEGER NOT NULL,   -- сколько времени обычно нужно на посещение
-    is_free       INTEGER NOT NULL DEFAULT 0,  -- 1 = бесплатно
-    price_rub     INTEGER,            -- цена билета, NULL если неизвестна/бесплатно
-    is_outdoor    INTEGER NOT NULL DEFAULT 0,  -- 1 = на улице (важно для погоды)
-    open_time     TEXT,               -- например '10:00'
-    close_time    TEXT,               -- например '18:00'
-    closed_day    TEXT,               -- например 'Пн'
+    lat           REAL NOT NULL,      
+    lon           REAL NOT NULL,      
+    visit_minutes INTEGER NOT NULL,   
+    is_free       INTEGER NOT NULL DEFAULT 0,  
+    price_rub     INTEGER,            
+    is_outdoor    INTEGER NOT NULL DEFAULT 0,  
+    open_time     TEXT,               
+    close_time    TEXT,               
+    closed_day    TEXT,               
     website       TEXT
 , area TEXT, metro TEXT, metro_walk_min INTEGER, transport_note TEXT, price_verified INTEGER NOT NULL DEFAULT 0);
 INSERT INTO "places" VALUES(1,1,4,'Красная площадь','Главная площадь страны, исторический центр Москвы',55.7539,37.6208,60,1,0,1,NULL,NULL,NULL,NULL,'Центр: Кремль и Китай-город','Охотный Ряд',5,NULL,0);
@@ -763,7 +760,7 @@ CREATE TABLE route_items (
     route_id  INTEGER NOT NULL REFERENCES routes(id) ON DELETE CASCADE,
     place_id  INTEGER NOT NULL REFERENCES places(id),
     day_number INTEGER NOT NULL DEFAULT 1,
-    position  INTEGER NOT NULL,       -- порядок посещения внутри дня
+    position  INTEGER NOT NULL,       
     UNIQUE (route_id, day_number, position)
 );
 INSERT INTO "route_items" VALUES(1,1,2,1,1);
@@ -861,7 +858,7 @@ INSERT INTO "routes" VALUES(9,3,'Казань на 3 дня','2026-12-15 10:28:2
 CREATE TABLE tags (
     id       INTEGER PRIMARY KEY,
     name     TEXT NOT NULL UNIQUE,
-    keywords TEXT NOT NULL      -- по каким кусочкам слов искать в тексте анкеты (через запятую)
+    keywords TEXT NOT NULL      
 );
 INSERT INTO "tags" VALUES(1,'история','истори,древн,крепост');
 INSERT INTO "tags" VALUES(2,'архитектура','архитектур,здани,дворц');
@@ -879,23 +876,23 @@ CREATE TABLE trip_requests (
     id               INTEGER PRIMARY KEY,
     user_id          INTEGER REFERENCES users(id) ON DELETE SET NULL,
     city_id          INTEGER REFERENCES cities(id),
-    where_text       TEXT NOT NULL,          -- что человек вписал в «Куда поедете»
-    duration_text    TEXT,                   -- «5 дней» как введено
-    days             INTEGER,                -- разобрано из текста
+    where_text       TEXT NOT NULL,          
+    duration_text    TEXT,                   
+    days             INTEGER,                
     hours_per_day    REAL,
     budget_rub       INTEGER,
     people           INTEGER DEFAULT 1,
     preferences_text TEXT,
-    route_id         INTEGER REFERENCES routes(id) ON DELETE SET NULL,   -- созданный маршрут
+    route_id         INTEGER REFERENCES routes(id) ON DELETE SET NULL,   
     created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE users (
     id            INTEGER PRIMARY KEY,
     first_name    TEXT NOT NULL,
     last_name     TEXT NOT NULL,
-    birth_date    TEXT,                      -- необязательно, как в форме
-    contact       TEXT NOT NULL,             -- телефон или email
-    password_hash TEXT NOT NULL,             -- только хеш (bcrypt/argon2), никогда сам пароль
+    birth_date    TEXT,                      
+    contact       TEXT NOT NULL,             
+    password_hash TEXT NOT NULL,             
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX idx_places_city ON places(city_id);
