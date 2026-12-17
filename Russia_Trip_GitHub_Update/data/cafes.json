@@ -1,0 +1,14 @@
+{
+  "1": [
+    {"name":"Столовая №57","address":"Красная площадь, 3, ГУМ","category":"Столовая","lat":55.7546,"lon":37.6219,"website":"https://gum.ru/cafe/stolovaya-57/"},
+    {"name":"Вареничная №1","address":"Арбат, 29","category":"Кафе","lat":55.7498,"lon":37.5945,"website":"https://varenichnaya.ru/"}
+  ],
+  "2": [
+    {"name":"Teplo","address":"Большая Морская улица, 45","category":"Ресторан","lat":59.9319,"lon":30.3074,"website":"https://teplo.family/"},
+    {"name":"Ленинградская пышечная","address":"Большая Конюшенная улица, 25","category":"Перекус","lat":59.9371,"lon":30.3235,"website":"https://pyshki1958.ru/"}
+  ],
+  "3": [
+    {"name":"Тюбетей","address":"Кремлёвская улица, 21","category":"Кафе","lat":55.7921,"lon":49.1185,"website":"https://yandex.ru/maps/org/tyubetey/70864649509/"},
+    {"name":"Татарская усадьба","address":"улица Шигабутдина Марджани, 8","category":"Ресторан","lat":55.7817,"lon":49.1192,"website":"https://tatarskayausadba.ru/"}
+  ]
+}
