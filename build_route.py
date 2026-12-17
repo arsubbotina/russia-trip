@@ -1,27 +1,4 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Построитель маршрута по базе travel_routes.db
 
-Работает двумя способами:
-  1) из командной строки (для проверки);
-  2) как модуль для сайта:  from build_route import plan, save_route, save_trip_request,
-                                                  find_city, parse_duration, parse_preferences
-
-Как это связано с анкетой на сайте:
-  «Куда планируете поехать?»          -> find_city(conn, "хочу в Питер")  (None, если города нет)
-  «На сколько часов / дней / недель?» -> parse_duration("5 дней")  -> (дни, часов в день)
-  «Ваш бюджет (в рублях)»             -> budget  (на билеты всей группы)
-  «Сколько человек поедет?»           -> people
-  «Ваши предпочтения»                 -> parse_preferences(conn, "музеи, без долгих переходов")
-
-Примеры из командной строки:
-  python3 build_route.py Москва
-  python3 build_route.py Москва --duration "2 дня" --people 2 --budget 6000
-  python3 build_route.py Петербург --prefs "музеи, без долгих переходов"
-  python3 build_route.py Казань --rain
-  python3 build_route.py Москва --must "Кремль" --skip "ВДНХ" --save "Москва на 2 дня"
-"""
 import argparse
 import os
 import re
