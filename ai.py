@@ -52,6 +52,7 @@ def _request(payload, selected):
         headers["Authorization"] = "Bearer " + CONFIG["CLOUDFLARE_API_TOKEN"]
         payload["model"] = "@cf/zai-org/glm-4.7-flash"
         payload["max_completion_tokens"] = 1600
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     elif selected == "openrouter":
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers["Authorization"] = "Bearer " + CONFIG["OPENROUTER_API_KEY"]
