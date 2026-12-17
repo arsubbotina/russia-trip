@@ -108,7 +108,7 @@ def recommend(city, windows, interests, note, places, transfers, budget, people,
     }
     outgoing = _request(payload, selected)
     try:
-        with build_opener(NoRedirect(), HTTPSHandler(context=HTTPS_CONTEXT)).open(outgoing, timeout=13) as response:
+        with build_opener(NoRedirect(), HTTPSHandler(context=HTTPS_CONTEXT)).open(outgoing, timeout=30) as response:
             raw = response.read(RESPONSE_LIMIT + 1)
         if len(raw) > RESPONSE_LIMIT:
             raise ValueError("Large model response")
