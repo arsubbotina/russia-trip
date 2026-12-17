@@ -19,6 +19,7 @@ import limits
 import planner
 from settings import ROOT
 
+logging.basicConfig(level=logging.INFO)
 LOGGER = logging.getLogger(__name__)
 STATIC = ROOT / "static"
 PLANNER_VERSION = 7
