@@ -74,11 +74,135 @@ async function api(path, body) {
   return data;
 }
 
+function updateOriginOptions() {
+  const select = byId("origin-place");
+  const places = cities.find((city) => city.name === citySelect.value)?.start_places || [];
+  select.replaceChildren(new Option("Выбрать отправную точку", ""),
+    ...places.map((place) => new Option(place.name, String(place.id))));
+}
+
+function updateDayFields() {
+  const count = Math.min(14, Number(form.elements.days.value) || 1);
+  const fields = byId("day-windows");
+  byId("day-override").hidden = count < 2;
+  while (fields.children.length > count) fields.lastElementChild.remove();
+  for (let index = fields.children.length; index < count; index += 1) {
+    const row = elem("fieldset", "fields day-window-fields");
+    row.append(elem("legend", "", "День " + (index + 1)));
+    for (const [part, title] of [["start", "С"], ["end", "До"]]) {
+      const label = elem("label", "field", title);
+      const input = elem("input");
+      input.type = "time";
+      input.dataset.part = part;
+      label.append(input);
+      row.append(label);
+    }
+    fields.append(row);
+  }
+}
+
+const mapScripts = new Map();
+
+function loadMapScript(url, integrity) {
+  if (!mapScripts.has(url)) {
+    const promise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = url;
+      if (integrity) {
+        script.integrity = integrity;
+        script.crossOrigin = "anonymous";
+      }
+      script.onload = resolve;
+      script.onerror = () => {
+        script.remove();
+        reject(new Error("Карта недоступна."));
+      };
+      document.head.append(script);
+    }).catch((error) => {
+      mapScripts.delete(url);
+      throw error;
+    });
+    mapScripts.set(url, promise);
+  }
+  return mapScripts.get(url);
+}
+
+function renderMap(day, activeMaps) {
+  const details = elem("details", "day-map-panel");
+  const status = elem("p", "route-note");
+  status.setAttribute("role", "status");
+  const mapNode = elem("div", "day-map");
+  mapNode.hidden = true;
+  mapNode.setAttribute("aria-label", "Карта маршрута дня " + day.number);
+  details.append(elem("summary", "", "Показать маршрут на карте"), status, mapNode);
+  let requested = false;
+  let map;
+  details.addEventListener("toggle", async () => {
+    if (!details.open) return;
+    if (map) {
+      map.invalidateSize?.();
+      return;
+    }
+    if (requested) return;
+    requested = true;
+    status.textContent = "Прокладываем путь по улицам…";
+    try {
+      const data = await api("/api/map-route", day.map_route);
+      if (!data.lines.length) throw new Error("Сервис не вернул линию маршрута. Открой маршрут дня в 2ГИС.");
+      const points = day.map_route.points;
+      if (data.provider === "2gis") {
+        await loadMapScript("https://mapgl.2gis.com/api/js/v1");
+        if (!details.isConnected) return;
+        mapNode.hidden = false;
+        map = new mapgl.Map(mapNode, {key: data.map_key, center: points[0], zoom: 13});
+        for (const coordinates of data.lines) new mapgl.Polyline(map, {coordinates, width: 5, color: "#21694c"});
+        for (const coordinates of points) new mapgl.Marker(map, {coordinates});
+        const lng = points.map((point) => point[0]);
+        const lat = points.map((point) => point[1]);
+        map.fitBounds({southWest: [Math.min(...lng), Math.min(...lat)], northEast: [Math.max(...lng), Math.max(...lat)]});
+        activeMaps.push(() => map.destroy());
+      } else {
+        await loadMapScript("https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js",
+          "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=");
+        if (!details.isConnected) return;
+        mapNode.hidden = false;
+        map = L.map(mapNode, {scrollWheelZoom: false});
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+          maxZoom: 19,
+        }).addTo(map);
+        const line = L.polyline(data.lines.map((segment) => segment.map(([lon, lat]) => [lat, lon])),
+          {color: "#21694c", weight: 5}).addTo(map);
+        points.forEach(([lon, lat], index) => {
+          L.circleMarker([lat, lon], {radius: 6, color: "#21694c", fillColor: "#fff", fillOpacity: 1})
+            .bindTooltip(String(index + 1)).addTo(map);
+        });
+        map.fitBounds(line.getBounds(), {padding: [22, 22], maxZoom: 17});
+        activeMaps.push(() => map.remove());
+      }
+      status.textContent = data.provider === "2gis" ? "Путь по улицам · 2ГИС" : "Путь по улицам · OSRM";
+      map.invalidateSize?.();
+    } catch (error) {
+      mapNode.hidden = true;
+      if (map) {
+        if (typeof map.destroy === "function") map.destroy();
+        else map.remove();
+        map = undefined;
+      }
+      status.textContent = "Не удалось показать путь на карте. Открой маршрут дня в 2ГИС.";
+      requested = false;
+    }
+  });
+  return details;
+}
+
+const activeMaps = [];
+
 function setAIAvailability(configured) {
   useAI.disabled = !configured;
   useAI.checked = configured;
   byId("ai-note").textContent = configured
-    ? "ИИ выбирает места и порядок посещения с учётом времени на осмотр и дорогу."
+    ? "ИИ выбирает места и порядок посещения с учётом погоды, времени на осмотр и дорогу."
     : "ИИ пока не подключён. Маршрут можно построить по каталогу.";
 }
 
@@ -140,29 +264,44 @@ function renderStep(step) {
     item.append(transition);
   }
   const info = elem("div", "step-info");
-  info.append(elem("h4", "", step.name));
-  const price = step.free ? "бесплатно" : (step.price ? "≈ " + step.price.toLocaleString("ru-RU") + " ₽" : "");
+  info.append(elem("h4", "", step.kind === "origin" && step.name !== "Старт по координатам" ? "Старт · " + step.name : step.name));
+  const price = step.kind !== "sight" ? "" : step.free ? "бесплатно"
+    : step.price == null ? "билет · цена на сайте места" : "билет ≈ " + step.price.toLocaleString("ru-RU") + " ₽";
   const meta = elem("p", "step-meta");
-  for (const label of [step.category, duration(step.minutes), price].filter(Boolean)) {
+  for (const label of [step.category, step.minutes ? duration(step.minutes) : "", price].filter(Boolean)) {
     meta.append(elem("span", "", label));
   }
-  info.append(meta);
+  if (meta.childElementCount) info.append(meta);
   if (step.description) info.append(elem("p", "", step.description));
   if (step.reason) info.append(elem("p", "reason", "Подбор ИИ. " + step.reason));
   const links = elem("div", "step-links");
-  links.append(externalLink("Найти место в 2ГИС ↗", step.map));
-  if (step.website) links.append(externalLink("Сайт места ↗", step.website));
+  if (step.map) links.append(externalLink("Найти место в 2ГИС ↗", step.map));
+  if (step.website) links.append(externalLink(step.kind === "sight" ? "Официальный сайт ↗" : "Сайт места ↗", step.website));
   info.append(links);
-  item.append(elem("time", "step-time", step.start + "–" + step.end), info);
+  item.append(elem("time", "step-time", step.start + (step.minutes ? "–" + step.end : "")), info);
   return item;
+}
+
+function formatTemperature(value) {
+  return (value > 0 ? "+" : "") + value + " °C";
+}
+
+function weatherLine(day) {
+  if (!day.weather) return "На часы прогулки прогноз недоступен.";
+  const {min_temperature, max_temperature, conditions, indoor_reason} = day.weather;
+  const temperature = min_temperature === max_temperature ? formatTemperature(min_temperature)
+    : [min_temperature, max_temperature].map(formatTemperature).join(" … ");
+  const forecast = "На время прогулки · " + temperature + " · " + conditions.join(", ");
+  return indoor_reason ? forecast + ". Подобраны места в помещении." : forecast;
 }
 
 function renderResult(route) {
   const result = byId("result");
   byId("result-title").textContent = route.title || route.city + (route.mode === "layover" ? " · пересадка" : " · маршрут по городу");
-  const source = { ai: "Порядок посещения составил ИИ", algorithm: "Маршрут по каталогу", catalog: "Готовый маршрут из каталога" };
+  const source = { ai: "Порядок посещения составил ИИ", mixed: "Часть маршрута составил ИИ", algorithm: "Маршрут по каталогу", catalog: "Готовый маршрут из каталога" };
   byId("result-source").textContent = source[route.source];
   const content = byId("route-content");
+  activeMaps.splice(0).forEach((destroy) => destroy());
   content.replaceChildren();
   const metrics = elem("dl", "metrics");
   if (route.layover) {
@@ -172,24 +311,40 @@ function renderResult(route) {
     appendMetric(metrics, "Дней в маршруте", route.days.length + " " + plural(route.days.length, ["день", "дня", "дней"]));
     appendMetric(metrics, "Программа с переходами", duration(route.minutes));
   }
-  appendMetric(metrics, route.people > 1 ? "Билеты для всей группы" : "Билеты на одного", route.days.length ? "≈ " + route.tickets_total.toLocaleString("ru-RU") + " ₽" : "—");
+  const ticketTotal = route.days.length && (route.tickets_total || !route.unknown_ticket_prices)
+    ? "≈ " + route.tickets_total.toLocaleString("ru-RU") + " ₽" : "—";
+  appendMetric(metrics, route.people > 1 ? "Билеты для группы" : "Билеты на одного", ticketTotal);
+  if (route.current_weather) {
+    const weather = route.current_weather;
+    appendMetric(metrics, "Погода сейчас · " + weather.time, formatTemperature(weather.temperature) + " · " + weather.condition);
+  }
   content.append(metrics);
   if (route.layover) content.append(layoverDetails(route.layover));
   if (route.message) content.append(elem("p", "route-message empty-message", route.message));
   if (route.ai_message) content.append(elem("p", "route-message empty-message", route.ai_message));
+  if (route.unknown_ticket_prices) {
+    content.append(elem("p", "route-note", "В сумму входят только билеты с проверенной ценой. Остальные цены смотри на сайтах мест."));
+  }
+  if (route.price_message) content.append(elem("p", "route-note", route.price_message));
   if (route.days.length) {
     const stack = elem("div", "day-stack");
     for (const day of route.days) {
       const container = elem("article", "day");
       const heading = elem("header", "day-head");
       heading.append(
-        elem("h3", "", route.layover ? "Прогулка во время пересадки" : "День " + day.number),
+        elem("h3", "", route.layover ? "Прогулка во время пересадки" : "День " + day.number + (day.date ? " · " + day.date.slice(5).split("-").reverse().join(".") : "")),
         elem("span", "", duration(day.minutes)),
       );
       const steps = elem("ol", "step-list");
       day.steps.forEach((step) => steps.append(renderStep(step)));
       container.append(heading);
       if (day.window) container.append(elem("p", "route-note", "Доступное время: " + day.window.join("–")));
+      if (day.date) container.append(elem("p", "route-note", weatherLine(day)));
+      if (day.requested_meals) {
+        const description = "Приёмы пищи: " + day.meals + " из " + day.requested_meals;
+        container.append(elem("p", "route-note", description));
+      }
+      if (day.map_route) container.append(renderMap(day, activeMaps));
       if (day.map) container.append(externalLink("Открыть маршрут дня в 2ГИС ↗", day.map));
       container.append(steps);
       stack.append(container);
@@ -211,7 +366,13 @@ function renderResult(route) {
     if (providers.has("estimate")) {
       content.append(elem("p", "route-note", "Пометка «Около» означает оценку времени. Открой переход в 2ГИС, чтобы сверить путь."));
     }
-    content.append(elem("p", "route-note", "Перед поездкой сверь время в пути, входы, часы работы и цены. Еда и транспорт в стоимость билетов не входят."));
+    content.append(elem("p", "route-note", "Цены билетов сверены с сайтами мест. Сумма рассчитана на указанное число участников. Еда, транспорт и дополнительные услуги оплачиваются отдельно."));
+  }
+  if (route.weather_source && (route.forecast_available || route.current_weather)) {
+    const credit = elem("p", "route-note", "Данные о погоде · ");
+    credit.append(externalLink("Open-Meteo", route.weather_source), document.createTextNode(" · "),
+      externalLink("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/"));
+    content.append(credit);
   }
   result.hidden = false;
   result.focus({ preventScroll: true });
@@ -281,6 +442,19 @@ document.querySelectorAll("[data-interest]").forEach((button) => button.addEvent
   button.setAttribute("aria-pressed", String(selectedInterests.has(interest)));
 }));
 
+citySelect.addEventListener("change", () => {
+  updateOriginOptions();
+  byId("origin-address").value = "";
+});
+byId("origin-place").addEventListener("change", () => {
+  if (byId("origin-place").value) byId("origin-address").value = "";
+});
+byId("origin-address").addEventListener("input", () => {
+  if (byId("origin-address").value) byId("origin-place").value = "";
+});
+form.elements.days.addEventListener("input", updateDayFields);
+updateDayFields();
+
 form.addEventListener("invalid", (event) => {
   const details = event.target.closest("details");
   if (details) details.open = true;
@@ -288,6 +462,10 @@ form.addEventListener("invalid", (event) => {
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(form));
+  if (Number(data.days) > 1) {
+    data.day_windows = Array.from(byId("day-windows").children, (row) =>
+      Object.fromEntries(Array.from(row.querySelectorAll("input"), (input) => [input.dataset.part, input.value])));
+  }
   data.use_ai = useAI.checked && !useAI.disabled;
   data.prefs = [...selectedInterests, data.prefs.trim()].filter(Boolean).join(", ");
   submitRoute(data);
@@ -298,6 +476,11 @@ api("/api/catalog").then((data) => {
   const previous = citySelect.value;
   citySelect.replaceChildren(...cities.map((city) => new Option(city.name, city.name)));
   if (cities.some((city) => city.name === previous)) citySelect.value = previous;
+  updateOriginOptions();
+  if (data.geocoder_configured) {
+    byId("origin-label").textContent = "Или адрес / координаты";
+    byId("origin-address").placeholder = "Улица и номер дома";
+  }
   renderPopular(data.popular);
   setAIAvailability(data.ai_configured);
 }).catch((error) => {

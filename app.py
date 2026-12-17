@@ -1,6 +1,8 @@
 import errno
 import json
 import logging
+import math
+import time
 import mimetypes
 import os
 import re
@@ -12,13 +14,14 @@ from urllib.request import urlopen
 from wsgiref.simple_server import WSGIServer, make_server
 
 import ai
+import directions
 import limits
 import planner
 from settings import ROOT
 
 LOGGER = logging.getLogger(__name__)
 STATIC = ROOT / "static"
-PLANNER_VERSION = 3
+PLANNER_VERSION = 7
 
 
 class RequestError(Exception):
@@ -51,14 +54,19 @@ def _plan(data):
 
     def recommend(*args):
         nonlocal explanation
-        if not ai.is_configured():
+        provider = ai.provider()
+        if not provider:
             explanation = "Построили маршрут по каталогу. ИИ пока не настроен."
             return None
-        if not limits.reserve_ai_request():
+        daily_limit = 50 if provider == "openrouter" else limits.DAILY_LIMIT
+        if not limits.reserve_ai_request(daily_limit):
             explanation = "Построили маршрут по каталогу. Лимит запросов к ИИ временно исчерпан."
             return None
         try:
             return ai.recommend(*args)
+        except ai.ModelLimitReached:
+            explanation = "Построили маршрут по каталогу. Лимит сервиса ИИ временно исчерпан."
+            return None
         except ai.ModelUnavailable:
             explanation = "Построили маршрут по каталогу. Сервис ИИ не ответил."
             return None
@@ -69,6 +77,23 @@ def _plan(data):
     return result
 
 
+def _map_route(data):
+    city = data.get("city")
+    walking = data.get("walking")
+    points = data.get("points")
+    if (type(city) is not int or city not in directions.CITY_CENTERS or type(walking) is not bool
+            or not isinstance(points, list) or not 2 <= len(points) <= 24):
+        raise ValueError("Проверь параметры маршрута.")
+    coordinates = []
+    for point in points:
+        if (not isinstance(point, list) or len(point) != 2 or
+                not all(type(value) in (float, int) and abs(value) <= 180 and math.isfinite(value) for value in point)
+                or not directions.in_city_area(city, point)):
+            raise ValueError("Проверь координаты маршрута.")
+        coordinates.append(tuple(round(value, 6) for value in point))
+    return directions.route_map(tuple(coordinates), walking, int(time.monotonic() // 300))
+
+
 def dispatch(environ):
     method = environ["REQUEST_METHOD"]
     path = environ.get("PATH_INFO", "/")
@@ -76,12 +101,14 @@ def dispatch(environ):
         return {"ok": True, "app": "Russia Trip", "planner_version": PLANNER_VERSION}, []
     if method == "GET" and path == "/api/catalog":
         cities, popular = planner.catalog()
-        return {"cities": cities, "popular": popular, "ai_configured": ai.is_configured()}, []
+        return {"cities": cities, "popular": popular, "ai_configured": ai.is_configured(), "geocoder_configured": bool(directions.CONFIG.get("TWOGIS_API_KEY"))}, []
     if method == "GET" and (match := re.fullmatch(r"/api/popular/([0-9]{1,6})", path)):
         result = planner.popular_plan(int(match[1]))
         if result is not None:
             return result, []
 
+    if method == "POST" and path == "/api/map-route":
+        return _map_route(json_payload(environ)), []
     if method == "POST" and path == "/api/plan":
         return _plan(json_payload(environ)), []
     raise RequestError("404 Not Found", "Страница не найдена.")
@@ -102,7 +129,12 @@ def application(environ, start_response):
         ("X-Content-Type-Options", "nosniff"),
         ("Referrer-Policy", "strict-origin-when-cross-origin"),
         ("Content-Security-Policy", (
-            "default-src 'self'; img-src 'self' https://upload.wikimedia.org https://thumb.wikimedia.org; "
+            "default-src 'self'; "
+            "script-src 'self' https://cdn.jsdelivr.net https://mapgl.2gis.com; "
+            "style-src 'self' https://cdn.jsdelivr.net https://mapgl.2gis.com 'unsafe-inline'; "
+            "connect-src 'self' https://*.2gis.com https://*.2gis.ru; worker-src 'self' blob:; "
+            "img-src 'self' data: blob: https://upload.wikimedia.org https://thumb.wikimedia.org "
+            "https://tile.openstreetmap.org https://cdn.jsdelivr.net https://*.2gis.com https://*.2gis.ru; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
         )),
     ]

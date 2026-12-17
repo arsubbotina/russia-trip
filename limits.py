@@ -14,7 +14,7 @@ BURST_LIMIT = 12
 BURST_SECONDS = 600
 
 
-def reserve_ai_request():
+def reserve_ai_request(daily_limit=DAILY_LIMIT):
     now = int(time.time())
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(DB_PATH, timeout=5)) as db, db:
@@ -27,7 +27,7 @@ def reserve_ai_request():
             )
         """)
         db.execute("DELETE FROM ai_usage WHERE expires <= ?", (now,))
-        for period, limit in ((DAY_SECONDS, DAILY_LIMIT), (BURST_SECONDS, BURST_LIMIT)):
+        for period, limit in ((DAY_SECONDS, daily_limit), (BURST_SECONDS, BURST_LIMIT)):
             expires = (now // period + 1) * period
             changed = db.execute("""
                 INSERT INTO ai_usage (period, expires, used) VALUES (?, ?, 1)

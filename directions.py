@@ -3,19 +3,24 @@
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from threading import Lock
 from urllib.error import URLError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from settings import CONFIG
+from settings import CONFIG, HTTPS_CONTEXT
 
 LOGGER = logging.getLogger(__name__)
 CACHE_SECONDS = 24 * 60 * 60
 RETRY_SECONDS = 10 * 60
 CITY_SLUGS = {1: "moscow", 2: "spb", 3: "kazan"}
+CITY_CENTERS = {1: (37.6176, 55.7558), 2: (30.3141, 59.9386), 3: (49.1064, 55.7961)}
+OSRM_HOST = "https://routing.openstreetmap.de"
+OSRM_HEADERS = {"User-Agent": "RussiaTrip-Educational/2.0 (small university demo)"}
 _cache = {}
 _lock = Lock()
 _last_osrm_request = 0
@@ -58,11 +63,34 @@ def map_route(city_id, places, walking):
     return f"https://2gis.ru/{CITY_SLUGS[city_id]}/directions/tab/{mode}/points/{coordinates}"
 
 
-def street_route(left, right, walking):
-    if not CONFIG.get("TWOGIS_API_KEY"):
-        return None
+def in_city_area(city_id, location):
+    lon, lat = location
+    center_lon, center_lat = CITY_CENTERS[city_id]
+    return (abs(lon - center_lon) <= 1.2 and abs(lat - center_lat) <= 0.65)
+
+
+def geocode(city_id, city, address):
+    key = CONFIG.get("TWOGIS_API_KEY")
+    if not key:
+        raise ValueError("Поиск по адресу требует подключения 2ГИС. Выбери место из списка или введи координаты.")
+    params = urlencode({"key": key, "q": f"{city}, {address}", "fields": "items.point,items.full_address_name"})
+    request = Request("https://catalog.api.2gis.com/3.0/items/geocode?" + params)
+    try:
+        data = _read(request, timeout=4)
+        for item in data.get("result", {}).get("items", []):
+            location = item.get("point")
+            if location and in_city_area(city_id, point(location)):
+                return {"name": item.get("full_address_name") or item.get("name") or address, **location}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        LOGGER.info("2GIS geocoder unavailable: %s", type(error).__name__)
+        raise ValueError("Поиск адресов 2ГИС недоступен. Выбери место из списка или введи координаты.") from None
+    raise ValueError("2ГИС не нашёл этот адрес. Уточни улицу и номер дома.")
+
+
+def _gis_route(points, walking):
     body = {
-        "points": [{"lon": p["lon"], "lat": p["lat"], "type": "stop"} for p in (left, right)],
+        "points": [{"lon": lon, "lat": lat, "type": "pref" if 0 < index < len(points) - 1 else "stop"}
+                   for index, (lon, lat) in enumerate(points)],
         "transport": "walking" if walking else "driving",
         "route_mode": "fastest", "locale": "ru", "output": "detailed", "alternative": 0,
     }
@@ -70,8 +98,14 @@ def street_route(left, right, walking):
         "https://routing.api.2gis.com/routing/7.0.0/global?" + urlencode({"key": CONFIG["TWOGIS_API_KEY"]}),
         data=json.dumps(body).encode(), headers={"Content-Type": "application/json"},
     )
+    return _read(request, timeout=4)["result"][0]
+
+
+def street_route(left, right, walking):
+    if not CONFIG.get("TWOGIS_API_KEY"):
+        return None
     try:
-        route = _read(request, timeout=4)["result"][0]
+        route = _gis_route((point(left), point(right)), walking)
         leg = _measurement(route["total_duration"], route["total_distance"], walking, "2gis")
         if leg:
             instructions = []
@@ -86,8 +120,58 @@ def street_route(left, right, walking):
     return None
 
 
+def _gis_lines(route):
+    # 2GIS returns ordered WKT components in manoeuvres and at the two ends.
+    def geometry(section):
+        item = section.get("geometry", [])
+        return [item] if isinstance(item, dict) else item
+
+    sections = geometry(route.get("begin_pedestrian_path") or {})
+    for maneuver in route.get("maneuvers", []):
+        sections.extend(geometry(maneuver.get("outcoming_path") or {}))
+    sections.extend(geometry(route.get("end_pedestrian_path") or {}))
+    lines = []
+    for part in sections:
+        match = re.fullmatch(r"LINESTRING(?: Z)?\s*\(([^()]*)\)", part.get("selection", ""))
+        if match:
+            coordinates = [tuple(map(float, coordinate.split()[:2])) for coordinate in match[1].split(",")]
+            if len(coordinates) >= 2 and all(len(p) == 2 and all(map(math.isfinite, p)) for p in coordinates):
+                lines.append(coordinates)
+    return lines
+
+
+@lru_cache(maxsize=64)
+def route_map(points, walking, interval):
+    map_key = CONFIG.get("TWOGIS_MAPGL_KEY")
+    if map_key and CONFIG.get("TWOGIS_API_KEY"):
+        try:
+            lines = _gis_lines(_gis_route(points, walking))
+            if lines:
+                return {"lines": lines, "provider": "2gis", "map_key": map_key}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+            LOGGER.info("2GIS map route unavailable: %s", type(error).__name__)
+    if CONFIG.get("OSM_ROUTING", "1") != "0":
+        try:
+            profile = "foot" if walking else "car"
+            coordinates = ";".join(map(_coordinate, points))
+            request = Request(
+                f"{OSRM_HOST}/routed-{profile}/route/v1/driving/{coordinates}"
+                "?overview=full&geometries=geojson&alternatives=false",
+                headers=OSRM_HEADERS,
+            )
+            with _lock:
+                _pace_osrm()
+                data = _read(request, timeout=5)
+            path = data["routes"][0]["geometry"]["coordinates"]
+            if len(path) >= 2 and all(len(p) == 2 and all(map(math.isfinite, p)) for p in path):
+                return {"lines": [path], "provider": "osm"}
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+            LOGGER.info("OSRM map route unavailable: %s", type(error).__name__)
+    return {"lines": [], "provider": None}
+
+
 def _read(request, timeout):
-    with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+    with build_opener(NoRedirect(), HTTPSHandler(context=HTTPS_CONTEXT)).open(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -123,19 +207,22 @@ def _gis_matrix(points, walking):
     return result
 
 
-def _osm_matrix(points, walking):
+def _pace_osrm():
     global _last_osrm_request
     delay = 1.05 - (time.monotonic() - _last_osrm_request)
     if delay > 0:
         time.sleep(delay)
     _last_osrm_request = time.monotonic()
 
+
+def _osm_matrix(points, walking):
+    _pace_osrm()
     profile = "foot" if walking else "car"
     coordinates = ";".join(map(_coordinate, points))
     request = Request(
-        f"https://routing.openstreetmap.de/routed-{profile}/table/v1/driving/"
+        f"{OSRM_HOST}/routed-{profile}/table/v1/driving/"
         f"{coordinates}?annotations=duration,distance",
-        headers={"User-Agent": "RussiaTrip-Educational/2.0 (small university demo)"},
+        headers=OSRM_HEADERS,
     )
     data = _read(request, timeout=3)
     if data["code"] != "Ok":

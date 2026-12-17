@@ -176,57 +176,69 @@ def path_cost(order, dist, travel_minutes=None):
                for a, b in zip(order, order[1:]))
 
 
-def optimize(order, dist, max_leg=None, travel_minutes=None):
+def optimize(order, dist, max_leg=None, travel_minutes=None, origin=None):
     """2-opt: разворачиваем куски маршрута, пока дорога сокращается."""
     best = list(order)
+    prefix = [origin] if origin else []
     improved = True
     while improved:
         improved = False
         for i in range(len(best) - 1):
             for j in range(i + 1, len(best)):
                 cand = best[:i] + best[i:j + 1][::-1] + best[j + 1:]
+                candidate_path = prefix + cand
                 if max_leg is not None and any(
                     leg_duration(dist, left["id"], right["id"], travel_minutes) > max_leg
                     for left, right in zip(cand, cand[1:])
                 ):
                     continue
-                if path_cost(cand, dist, travel_minutes) < path_cost(best, dist, travel_minutes):
+                if path_cost(candidate_path, dist, travel_minutes) < path_cost(prefix + best, dist, travel_minutes):
                     best, improved = cand, True
     return best
 
 
+def ticket_price(place):
+    if place["is_free"]:
+        return 0
+    return place["price_rub"] if place["price_verified"] else None
+
+
 def build_days(places, dist, days, budget_min, musts, tags=frozenset(),
                money=None, people=1, max_leg=MAX_LEG_MIN, strict_budget=False,
-               travel_minutes=None):
+               travel_minutes=None, origin=None, max_stops=None):
     remaining = sorted(places, key=lambda p: p["rank"])
     spent = 0
 
     def cost(p):
-        return (p["price_rub"] or 0) * people
+        return (ticket_price(p) or 0) * people
 
     def affordable(p):
-        return money is None or spent + cost(p) <= money
+        return money is None or (ticket_price(p) is not None and spent + cost(p) <= money)
 
     def base_score(p):
         return (RANK_WEIGHT * p["rank"]
                 - TAG_BONUS * len(p["tags"] & tags)
                 - (1000 if p["id"] in musts else 0))
 
+    def approach(place):
+        return leg_duration(dist, origin["id"], place["id"], travel_minutes) if origin else 0
+
     result = []
     for _ in range(days):
         candidates = [p for p in remaining if affordable(p)]
         if not candidates:
             break
-        fits = [p for p in candidates if p["visit_minutes"] <= budget_min]
+        fits = [p for p in candidates
+                if p["visit_minutes"] + approach(p) <= budget_min]
         if strict_budget and not fits:
             break
         fits = fits or candidates
-        seed = min(fits, key=base_score)
+        seed = min(fits, key=lambda p: base_score(p) + approach(p))
         remaining.remove(seed)
         spent += cost(seed)
         day = [seed]
-        used = seed["visit_minutes"]
-        while True:
+        used = seed["visit_minutes"] + approach(seed)
+        while max_stops is None or len(day) < max_stops:
             cur = day[-1]
             best = None
             for p in remaining:
@@ -243,7 +255,7 @@ def build_days(places, dist, days, budget_min, musts, tags=frozenset(),
             spent += cost(p)
             day.append(p)
             used += minutes + p["visit_minutes"]
-        result.append(optimize(day, dist, max_leg if strict_budget else None, travel_minutes))
+        result.append(optimize(day, dist, max_leg if strict_budget else None, travel_minutes, origin))
     return result, remaining
 
 
@@ -276,7 +288,7 @@ def route_totals(day_list, dist, people=1, travel_minutes=None):
     cost_pp = 0
     for day in day_list:
         minutes += sum(p["visit_minutes"] for p in day) + path_cost(day, dist, travel_minutes)
-        cost_pp += sum(p["price_rub"] or 0 for p in day)
+        cost_pp += sum(ticket_price(p) or 0 for p in day)
     return minutes, cost_pp, cost_pp * people
 
 
@@ -314,7 +326,7 @@ def print_day(number, day, dist, start):
             clock += minutes
         arrive, leave = clock, clock + p["visit_minutes"]
         clock = leave
-        price = "бесплатно" if p["is_free"] else (f"~{p['price_rub']} ₽" if p["price_rub"] else "платно")
+        price = "бесплатно" if p["is_free"] else (f"~{ticket_price(p)} ₽" if ticket_price(p) else "цена на сайте места")
         metro = f" · м. {p['metro']} ({p['metro_walk_min']} мин пешком)" if p["metro"] else ""
         lines.append(f"  {fmt(arrive)}–{fmt(leave)}  {p['name']} · {p['visit_minutes']} мин · {price}{metro}")
         if p["transport_note"]:

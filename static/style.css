@@ -175,3 +175,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.day-window-fields { margin: 8px 0 0; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.day-window-fields legend { color: var(--forest); font-weight: 680; padding: 0 4px; }
+.day-map-panel { margin: 12px 0; }
+.day-map-panel summary { cursor: pointer; color: var(--forest); font-weight: 680; width: fit-content; }
+.day-map { height: clamp(240px, 42vw, 440px); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; isolation: isolate; }
