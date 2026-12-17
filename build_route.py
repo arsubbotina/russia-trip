@@ -12,10 +12,9 @@ TAG_BONUS = 60         # бонус за каждое совпадение с п
 SHORT_LEG_MIN = 15     # «без долгих переходов»
 
 
-# ---------- разбор текста из анкеты ----------
+#  разбор текста из анкеты 
 
 def parse_duration(text, default_hours=8.0):
-    """'5 дней' -> (5, 8.0); '2 недели' -> (14, 8.0); '4 часа' -> (1, 4.0); '' -> (1, 8.0)."""
     t = (text or "").lower().replace(",", ".")
     m = re.search(r"(\d+(?:\.\d+)?)?\s*(недел|нед\b|дн|ден|сут|час|ч\b)", t)
     if not m:
@@ -43,7 +42,7 @@ def parse_preferences(conn, text):
     return tags, max_leg
 
 
-# ---------- загрузка данных ----------
+#  загрузка данных 
 
 def fmt(minutes):
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
@@ -132,7 +131,7 @@ def load_distances(conn, city_id):
     return dist
 
 
-# ---------- построение ----------
+# построение 
 
 def leg(dist, a, b):
     """Время перехода в минутах и признак «пешком»."""
@@ -288,7 +287,7 @@ def save_route(conn, city_id, title, day_list, dist, user_id=None, is_popular=0,
     return rid
 
 
-# ---------- вывод в консоль ----------
+#  вывод в консоль 
 
 def print_day(number, day, dist, start):
     clock = start
