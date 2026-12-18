@@ -33,7 +33,6 @@ def provider():
 
     account_id = CONFIG.get("CLOUDFLARE_ACCOUNT_ID", "")
     token = CONFIG.get("CLOUDFLARE_API_TOKEN", "")
-
     if selected == "cloudflare" or (not selected and (account_id or token)):
         if token and re.fullmatch(r"[a-fA-F0-9]{32}", account_id):
             return "cloudflare"
@@ -83,27 +82,22 @@ def _request(payload, selected):
         raise ModelUnavailable
 
     return Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode(),
-        headers=headers,
-        method="POST"
+        url, data=json.dumps(payload, ensure_ascii=False).encode(),
+        headers=headers, method="POST",
     )
 
 
 def recommend(
     city, windows, interests, note, places, transfers,
-    budget, people, max_leg, first_legs, meal_minutes,
-    forecasts
+    budget, people, max_leg, first_legs, meal_minutes, forecasts=None,
 ):
     selected = provider()
-
     brief = {
         "город": city,
         "количество дней": len(windows),
         "интервалы прогулок по дням": windows,
         "бюджет на всю группу": budget,
         "человек": people,
-        "прогноз в часы прогулки (по дням)": forecasts,
         "зарезервировано минут на еду в день": meal_minutes,
         "минут от общей отправной точки до каждого места": first_legs,
         "максимум минут на переход": max_leg,
@@ -117,9 +111,7 @@ def recommend(
                 "описание": p["description"],
                 "минут на посещение": p["visit_minutes"],
                 "на улице": bool(p["is_outdoor"]),
-                "рублей за билет": (
-                    p["price_rub"] if p["price_verified"] else None
-                )
+                "рублей за билет": p["price_rub"] if p["price_verified"] else None,
             }
             for p in places
         ],
@@ -136,41 +128,28 @@ def recommend(
                     "Составь последовательность посещения мест по дням, без повторов. "
                     "Учти пожелания, интервалы дней, цены, время на осмотр, "
                     "еду и дорогу от старта и между местами. "
-                    "Когда для дня указана indoor_reason, предлагай только "
-                    "места в помещении и короткие переходы. "
-                    "Погоду и цены бери из переданных данных. "
-                    "Не выдумывай их и не обещай наличие билетов. "
-                    "При коротком дне оставь только те места, которые точно помещаются. "
-                    "Верни только корректный JSON без Markdown и дополнительного текста. "
+                    "Цены бери из каталога. Не выдумывай их и не обещай наличие билетов. "
+                    "Если в оставшееся время помещается ещё одно подходящее место "
+                    "с учётом перехода и посещения, включи его в маршрут. "
+                    "Верни только корректный JSON без Markdown. "
                     "JSON должен содержать два ключа: days и reasons. "
                     "days — массив массивов строковых id в порядке посещения. "
                     f"Количество вложенных массивов должно быть равно {len(windows)}. "
                     "Даже для одного дня используй вложенный массив. "
-                    "Пример структуры для одного дня: "
-                    '{"days":[["id1","id2"]],"reasons":{"id1":"Причина выбора"}}. '
-                    "Пример структуры для двух дней: "
-                    '{"days":[["id1","id2"],["id3"]],"reasons":{}}. '
-                    "Это только примеры структуры, не используй их условные id. "
+                    'Пример структуры: {"days":[["id1","id2"]],"reasons":{"id1":"Причина выбора"}}. '
                     "Используй исключительно реальные id из переданного каталога. "
                     "Если в какой-то день нет мест, верни для него пустой массив. "
-                    "reasons — объект, где ключом является id места, "
-                    "а значением короткая причина выбора."
-                )
+                    "reasons — объект с короткими причинами выбора по id."
+                ),
             },
-            {
-                "role": "user",
-                "content": json.dumps(brief, ensure_ascii=False)
-            },
+            {"role": "user", "content": json.dumps(brief, ensure_ascii=False)},
         ],
     }
 
     try:
         outgoing = _request(payload, selected)
-
-        with build_opener(
-            NoRedirect(),
-            HTTPSHandler(context=HTTPS_CONTEXT)
-        ).open(outgoing, timeout=30) as response:
+        opener = build_opener(NoRedirect(), HTTPSHandler(context=HTTPS_CONTEXT))
+        with opener.open(outgoing, timeout=30) as response:
             raw = response.read(RESPONSE_LIMIT + 1)
 
         if len(raw) > RESPONSE_LIMIT:
@@ -178,114 +157,60 @@ def recommend(
 
         result = json.loads(raw)
         message = result["choices"][0]["message"]["content"]
-
-        if not message:
-            raise ValueError("Empty AI response")
-
         if isinstance(message, str):
             message = message.strip()
-
             if message.startswith("```"):
-                message = re.sub(
-                    r"^```(?:json)?\s*",
-                    "",
-                    message,
-                    flags=re.IGNORECASE
-                )
+                message = re.sub(r"^```(?:json)?\s*", "", message, flags=re.IGNORECASE)
                 message = re.sub(r"\s*```$", "", message)
-
             suggestion = json.loads(message)
-
-        elif isinstance(message, dict):
-            suggestion = message
-
         else:
-            raise ValueError("Unsupported AI response format")
-
+            suggestion = message
         if not isinstance(suggestion, dict):
             raise ValueError("Invalid AI response")
 
         days = suggestion.get("days")
         reasons = suggestion.get("reasons", {})
-
         if not isinstance(reasons, dict):
             reasons = {}
 
         if isinstance(days, list) and len(windows) == 1:
-            if days and all(
-                isinstance(i, (str, int, dict))
-                for i in days
-            ):
+            if days and all(isinstance(item, (str, int, dict)) for item in days):
                 days = [days]
-
-        if not isinstance(days, list):
+        if not isinstance(days, list) or len(days) != len(windows):
             raise ValueError("Invalid days format")
-
-        if len(days) != len(windows):
-            raise ValueError(
-                f"Invalid number of days: expected {len(windows)}, "
-                f"received {len(days)}"
-            )
 
         valid = {str(p["id"]) for p in places}
         used = set()
         normalized = []
-
         for day in days:
             if not isinstance(day, list):
                 raise ValueError("Invalid day format")
-
             stops = []
-
             for entry in day:
                 if isinstance(entry, dict):
                     entry = entry.get("id")
-
-                if isinstance(entry, bool):
+                if isinstance(entry, bool) or not isinstance(entry, (str, int)):
                     continue
-
-                if not isinstance(entry, (str, int)):
-                    continue
-
                 entry = str(entry).strip()
-
                 if entry in valid and entry not in used:
                     stops.append(entry)
                     used.add(entry)
-
             normalized.append(stops)
 
         if not used:
             raise ValueError("No valid stops")
 
         clean_reasons = {
-            i: reasons[i].strip()[:230]
-            for i in used
-            if isinstance(reasons.get(i), str)
+            key: reasons[key].strip()[:230]
+            for key in used if isinstance(reasons.get(key), str)
         }
-
-        LOGGER.info(
-            "AI itinerary accepted via %s: %s days, %s stops",
-            selected,
-            len(normalized),
-            len(used)
-        )
-
+        LOGGER.info("AI itinerary accepted via %s: %s days, %s stops",
+                    selected, len(normalized), len(used))
         return normalized, clean_reasons
 
-    except (
-        HTTPError,
-        URLError,
-        TimeoutError,
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError
-    ) as exc:
-
+    except (HTTPError, URLError, TimeoutError, ValueError, TypeError,
+            KeyError, IndexError, AttributeError) as exc:
         if getattr(exc, "code", None) == 429:
             raise ModelLimitReached from None
-
         LOGGER.exception("AI request failed via %s", selected)
         raise ModelUnavailable from None
