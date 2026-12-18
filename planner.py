@@ -4,13 +4,14 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import build_route as engine
 import directions
-import weather
 from settings import ROOT
+
 
 CAFES = json.loads((ROOT / "data" / "cafes.json").read_text(encoding="utf-8"))
 AIRPORTS = {
@@ -39,15 +40,21 @@ def connect():
 def catalog():
     with connect() as db:
         cities = [
-            {**dict(city), "airports": AIRPORTS.get(city["id"], []),
-             "start_places": [{"id": p["id"], "name": p["name"]}
-                              for p in engine.load_places(db, city["id"])]}
+            {
+                **dict(city),
+                "airports": AIRPORTS.get(city["id"], []),
+                "start_places": [
+                    {"id": p["id"], "name": p["name"]}
+                    for p in engine.load_places(db, city["id"])
+                ],
+            }
             for city in db.execute(
                 "SELECT id, name, tagline FROM cities ORDER BY sort_order, id"
             )
         ]
         popular = [dict(route) for route in db.execute(
-            "SELECT route_id, title, city, days, description FROM popular_routes ORDER BY route_id"
+            "SELECT route_id, title, city, days, description "
+            "FROM popular_routes ORDER BY route_id"
         )]
     return cities, popular
 
@@ -72,15 +79,15 @@ def _number(payload, field, label, low, high, default=None):
 
 
 def _time(payload, field, default):
-    time = _text(payload, field, 5) or default
-    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", time):
+    value = _text(payload, field, 5) or default
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
         raise ValueError("Укажи время в формате ЧЧ:ММ.")
-    return engine.parse_time(time)
+    return engine.parse_time(value)
 
 
 def _trip_date(payload):
     value = _text(payload, "trip_date", 10)
-    today = weather.today()
+    today = datetime.now(ZoneInfo("Europe/Moscow")).date()
     if not value:
         return today
     try:
@@ -108,7 +115,10 @@ def _distance(left, right):
     lat1, lat2 = math.radians(left["lat"]), math.radians(right["lat"])
     d_lat = lat2 - lat1
     d_lon = math.radians(right["lon"] - left["lon"])
-    haversine = math.sin(d_lat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(d_lon / 2) ** 2
+    haversine = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin(d_lon / 2) ** 2
+    )
     return 6371 * 2 * math.asin(math.sqrt(min(1, haversine)))
 
 
@@ -118,7 +128,10 @@ def _origin(payload, city, places):
     if not origin_id and not address:
         return None
     if address:
-        match = re.fullmatch(r"(-?\d{1,3}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)", address)
+        match = re.fullmatch(
+            r"(-?\d{1,3}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)",
+            address,
+        )
         if match:
             lat, lon = map(float, match.groups())
             place = dict(name="Старт по координатам", lat=lat, lon=lon)
@@ -130,8 +143,11 @@ def _origin(payload, city, places):
         place = next((p for p in places if str(p["id"]) == origin_id), None)
         if place is None:
             raise ValueError("Выбери отправную точку в выбранном городе.")
-    return {**place, "id": "origin", "category": "Начало маршрута", "kind": "origin",
-            "visit_minutes": 0, "price_rub": None, "is_free": False, "description": "", "website": None}
+    return {
+        **place, "id": "origin", "category": "Начало маршрута", "kind": "origin",
+        "visit_minutes": 0, "price_rub": None, "is_free": False,
+        "description": "", "website": None,
+    }
 
 
 class CityTravel:
@@ -158,7 +174,11 @@ class CityTravel:
             return walk or directions.Leg(walk_minutes, walking=True)
         if self.transport == "driving":
             return drive or directions.Leg(round(10 + km * 3), walking=False)
-        if walk and (walk.minutes <= engine.WALK_LIMIT_MIN or drive is None or walk.minutes <= drive.minutes):
+        if walk and (
+            walk.minutes <= engine.WALK_LIMIT_MIN
+            or drive is None
+            or walk.minutes <= drive.minutes
+        ):
             return walk
         if walk is None and walk_minutes <= engine.WALK_LIMIT_MIN:
             return directions.Leg(walk_minutes, walking=True)
@@ -182,21 +202,26 @@ def _food_stops(day, cafes, travel, minutes, meals, origin, max_leg):
     sequence = ([origin] if origin else []) + day
     if not meals or not sequence:
         return day
-    # Match breaks to evenly spaced times and allow a nearby café when the detour fits.
+
     duration = sum(p["visit_minutes"] for p in sequence)
     duration += sum(travel.leg(a, b).minutes for a, b in zip(sequence, sequence[1:]))
     meal_count = min(meals, max(0, (minutes - duration) // FOOD_MINUTES))
     used_cafes = set()
+
     for meal_number in range(1, meal_count + 1):
-        target = (duration + (meal_count - meal_number + 1) * FOOD_MINUTES) * meal_number / (meal_count + 1)
-        extra_time = minutes - duration - (meal_count - meal_number + 1) * FOOD_MINUTES
+        reserved = (meal_count - meal_number + 1) * FOOD_MINUTES
+        target = (duration + reserved) * meal_number / (meal_count + 1)
+        extra_time = minutes - duration - reserved
         elapsed = 0
         best = None
+
         for index, anchor in enumerate(sequence):
             elapsed += anchor["visit_minutes"]
             following = sequence[index + 1] if index + 1 < len(sequence) else None
             direct = travel.leg(anchor, following).minutes if following else 0
-            adjacent = anchor.get("kind") == "food" or (following and following.get("kind") == "food")
+            adjacent = anchor.get("kind") == "food" or (
+                following and following.get("kind") == "food"
+            )
             if not adjacent:
                 for cafe in [*cafes, None]:
                     if cafe and cafe["name"] in used_cafes:
@@ -205,12 +230,16 @@ def _food_stops(day, cafes, travel, minutes, meals, origin, max_leg):
                     onward = travel.leg(cafe, following).minutes if cafe and following else direct
                     detour = there + onward - direct
                     leg_limit = 15 if max_leg is None else min(15, max_leg)
-                    if there > leg_limit or detour > extra_time or (cafe and max_leg is not None and onward > max_leg):
+                    if there > leg_limit or detour > extra_time:
                         continue
-                    score = abs(elapsed + there - target) + max(0, detour) + (0 if cafe else 35)
+                    if cafe and max_leg is not None and onward > max_leg:
+                        continue
+                    # Реальное кафе получает приоритет, если дорога укладывается в расписание.
+                    score = (cafe is None, abs(elapsed + there - target) + max(0, detour))
                     if best is None or score < best[0]:
                         best = score, index, cafe, detour
             elapsed += direct
+
         if best is None:
             break
         _, index, cafe, detour = best
@@ -219,8 +248,10 @@ def _food_stops(day, cafes, travel, minutes, meals, origin, max_leg):
             stop = {**cafe, "description": cafe["address"]}
         else:
             anchor = sequence[index]
-            stop = {"name": "Перерыв на еду", "category": "Приём пищи", "pause": True,
-                    "lat": anchor["lat"], "lon": anchor["lon"]}
+            stop = {
+                "name": "Перерыв на еду", "category": "Приём пищи", "pause": True,
+                "lat": anchor["lat"], "lon": anchor["lon"],
+            }
         sequence.insert(index + 1, {**stop, "kind": "food", "visit_minutes": FOOD_MINUTES})
         duration += FOOD_MINUTES + detour
     return sequence[1:] if origin else sequence
@@ -230,7 +261,8 @@ def _web_url(value):
     return value if value and urlsplit(value).scheme in {"https", "http"} else ""
 
 
-def _schedule(sequence, travel, city_id, start, reasons, number, limit=None, max_leg=None, origin=None):
+def _schedule(sequence, travel, city_id, start, reasons, number,
+              limit=None, max_leg=None, origin=None):
     steps = []
     clock = start
     included = []
@@ -243,8 +275,9 @@ def _schedule(sequence, travel, city_id, start, reasons, number, limit=None, max
                 actual = travel.detail(previous, place, leg.walking)
                 leg, instructions = actual or (leg, [])
                 incoming = {
-                    "minutes": leg.minutes, "meters": leg.meters, "instructions": instructions,
-                    "source": leg.source, "mode": "пешком" if leg.walking else "на машине",
+                    "minutes": leg.minutes, "meters": leg.meters,
+                    "instructions": instructions, "source": leg.source,
+                    "mode": "пешком" if leg.walking else "на машине",
                     "map": directions.map_transition(city_id, previous, place, leg.walking),
                 }
             if max_leg is not None and previous is not origin and leg.minutes > max_leg:
@@ -267,23 +300,37 @@ def _schedule(sequence, travel, city_id, start, reasons, number, limit=None, max
         })
         clock = end
         included.append(place)
+
     stops = []
     for place in included:
-        if not place.get("pause") and (not stops or directions.point(stops[-1]) != directions.point(place)):
+        if not place.get("pause") and (
+            not stops or directions.point(stops[-1]) != directions.point(place)
+        ):
             stops.append(place)
     points = [directions.point(place) for place in stops]
     modes = {step["leg"]["mode"] for step in steps if step["leg"]}
     walking = "пешком" in modes
-    day_map = directions.map_route(city_id, stops, walking) if len(points) > 1 and len(modes) == 1 else None
-    return {"map": day_map, "number": number, "minutes": clock - start, "steps": steps, "end": _clock(clock),
-            "map_route": {"city": city_id, "points": points, "walking": walking} if day_map else None}
+    day_map = (
+        directions.map_route(city_id, stops, walking)
+        if len(points) > 1 and len(modes) == 1 else None
+    )
+    return {
+        "map": day_map, "number": number, "minutes": clock - start,
+        "steps": steps, "end": _clock(clock),
+        "map_route": {"city": city_id, "points": points, "walking": walking}
+        if day_map else None,
+    }
 
 
 def _city_settings(payload, city):
     mode = payload.get("mode", "trip")
     if mode == "trip":
         duration = _text(payload, "duration", 40) or "1 день"
-        if not re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?\s*(?:день|дня|дней|дн\.?|сутки|суток|недел[яьиь]|недель|нед\.?|час(?:а|ов)?|ч\.?)", duration, re.I):
+        pattern = (
+            r"[0-9]+(?:[.,][0-9]+)?\s*"
+            r"(?:день|дня|дней|дн\.?|сутки|суток|недел[яьиь]|недель|нед\.?|час(?:а|ов)?|ч\.?)"
+        )
+        if not re.fullmatch(pattern, duration, re.I):
             raise ValueError("Укажи длительность, например «1 день», «3 дня» или «6 часов».")
         days, hours = engine.parse_duration(duration)
         number = float(re.match(r"[0-9]+(?:[.,][0-9]+)?", duration)[0].replace(",", "."))
@@ -309,19 +356,15 @@ def _city_settings(payload, city):
     info = {
         "from": _text(payload, "from", 60),
         "to": _text(payload, "to", 60),
-        "airport_in": inbound["name"],
-        "airport_out": outbound["name"],
-        "arrival": _clock(arrival),
-        "departure": _clock(arrival + total),
-        "arrival_buffer": ARRIVAL_MINUTES,
-        "to_city": to_city,
-        "to_airport": to_airport,
-        "reserve": before_flight,
+        "airport_in": inbound["name"], "airport_out": outbound["name"],
+        "arrival": _clock(arrival), "departure": _clock(arrival + total),
+        "arrival_buffer": ARRIVAL_MINUTES, "to_city": to_city,
+        "to_airport": to_airport, "reserve": before_flight,
         "city_start": _clock(city_start),
         "leave_city": _clock(city_end) if city_end >= city_start else None,
-        "arrive_airport": _clock(arrival + total - before_flight) if city_end >= city_start else None,
-        "free_minutes": max(0, city_end - city_start),
-        "total": total,
+        "arrive_airport": _clock(arrival + total - before_flight)
+        if city_end >= city_start else None,
+        "free_minutes": max(0, city_end - city_start), "total": total,
     }
     return mode, 1, city_start, max(0, city_end - city_start), info
 
@@ -330,10 +373,14 @@ def _windows(payload, count, start, minutes):
     arrival = 0
     departure = count * 1440
     if payload.get("arrival"):
-        arrival = _time(payload, "arrival", "") + _number(payload, "arrival_buffer", "После прибытия", 0, 720, 0)
+        arrival = _time(payload, "arrival", "") + _number(
+            payload, "arrival_buffer", "После прибытия", 0, 720, 0,
+        )
     if payload.get("departure"):
-        departure = ((count - 1) * 1440 + _time(payload, "departure", "")
-                     - _number(payload, "departure_buffer", "До отъезда", 0, 720, 0))
+        departure = (
+            (count - 1) * 1440 + _time(payload, "departure", "")
+            - _number(payload, "departure_buffer", "До отъезда", 0, 720, 0)
+        )
     overrides = payload.get("day_windows", [])
     if not isinstance(overrides, list) or len(overrides) > count:
         raise ValueError("Проверь расписание по дням.")
@@ -364,8 +411,8 @@ def _catalog_day(places, minutes, tags, budget, people, max_leg, travel, origin,
     return days[0] if days else []
 
 
-def _append_day(result, places, travel, city_id, start, minutes, reasons, number, max_leg=None,
-                origin=None, meals=1, enforce_window=True):
+def _append_day(result, places, travel, city_id, start, minutes, reasons, number,
+                max_leg=None, origin=None, meals=1, enforce_window=True):
     if not places:
         return None
     cafes = CAFES.get(str(city_id), [])
@@ -383,7 +430,9 @@ def _append_day(result, places, travel, city_id, start, minutes, reasons, number
 
 
 def _totals(result):
-    result["tickets_per_person"] = sum(step["price"] or 0 for day in result["days"] for step in day["steps"])
+    result["tickets_per_person"] = sum(
+        step["price"] or 0 for day in result["days"] for step in day["steps"]
+    )
     result["tickets_total"] = result["tickets_per_person"] * result["people"]
     result["minutes"] = sum(day["minutes"] for day in result["days"])
     result["unknown_ticket_prices"] = sum(
@@ -398,6 +447,7 @@ def make_plan(payload, recommender=None):
     prefs = _text(payload, "prefs", 550)
     people = _number(payload, "people", "Количество человек", 1, 50, 1)
     budget = _number(payload, "budget", "Бюджет на билеты", 0, 999999)
+
     with connect() as db:
         city = engine.find_city(db, requested_city)
         if not city:
@@ -415,6 +465,7 @@ def make_plan(payload, recommender=None):
         tags, max_leg = engine.parse_preferences(db, prefs)
         places = engine.load_places(db, city["id"])
         distances = engine.load_distances(db, city["id"])
+
     result = {
         "city": city["name"], "mode": mode, "requested_days": count, "days": [],
         "layover": layover, "source": "algorithm", "people": people,
@@ -423,11 +474,8 @@ def make_plan(payload, recommender=None):
     if not any(length for _, length in windows):
         result["message"] = "После учёта прибытия, отъезда и запаса времени часов на прогулку не осталось."
         return _totals(result)
+
     first_day = _trip_date(payload)
-    current_weather, forecasts = weather.for_trip(city["id"], first_day, windows)
-    result["current_weather"] = current_weather
-    result["weather_source"] = weather.ATTRIBUTION
-    result["forecast_available"] = any(forecasts)
     transport = payload.get("transport", "auto")
     if transport not in ("walking", "driving", "auto"):
         raise ValueError("Выбери способ передвижения.")
@@ -437,18 +485,25 @@ def make_plan(payload, recommender=None):
         original_count = len(places)
         places = [place for place in places if engine.ticket_price(place) is not None]
         if len(places) < original_count:
-            result["price_message"] = "При заданном бюджете подбираем бесплатные места и места с проверенной ценой билета."
+            result["price_message"] = (
+                "При заданном бюджете подбираем бесплатные места "
+                "и места с проверенной ценой билета."
+            )
+
     travel = CityTravel(city["id"], places + ([origin] if origin else []), distances, transport)
     suggestion = None
     reasons = {}
     if recommender:
         transfers = [[travel.minutes(a["id"], b["id"]) for b in places] for a in places]
         first_legs = [travel.leg(origin, p).minutes for p in places] if origin else None
-        suggestion = recommender(city["name"], [[_clock(t), _clock(t+n), n] for t, n in windows],
-                                 sorted(tags), prefs, places, transfers, budget, people, max_leg,
-                                 first_legs, meals * FOOD_MINUTES, forecasts)
+        suggestion = recommender(
+            city["name"], [[_clock(t), _clock(t + n), n] for t, n in windows],
+            sorted(tags), prefs, places, transfers, budget, people, max_leg,
+            first_legs, meals * FOOD_MINUTES,
+        )
         if suggestion:
             _, reasons = suggestion
+
     by_id = {str(p["id"]): p for p in places}
     spent = 0
     remaining = list(places)
@@ -456,15 +511,12 @@ def make_plan(payload, recommender=None):
     for number, (start, minutes) in enumerate(windows, 1):
         if not minutes:
             continue
-        forecast = forecasts[number - 1]
-        indoor = bool(forecast and forecast["indoor_reason"])
-        eligible = [place for place in remaining if not indoor or not place["is_outdoor"]]
         day = []
         usable_minutes = minutes - meals * FOOD_MINUTES
         if suggestion:
             used = cost = 0
             previous = origin
-            available_ids = {p["id"] for p in eligible}
+            available_ids = {p["id"] for p in remaining}
             for key in suggestion[0][number - 1]:
                 place = by_id[key]
                 if place["id"] not in available_ids:
@@ -472,40 +524,54 @@ def make_plan(payload, recommender=None):
                 leg = travel.leg(previous, place).minutes if previous else 0
                 visit = leg + place["visit_minutes"]
                 price = people * (engine.ticket_price(place) or 0)
-                if ((previous is origin or leg <= max_leg) and used + visit <= usable_minutes
-                        and (budget is None or spent + cost + price <= budget)):
+                if (
+                    (previous is origin or leg <= max_leg)
+                    and used + visit <= usable_minutes
+                    and (budget is None or spent + cost + price <= budget)
+                ):
                     day.append(place)
                     previous = place
                     used += visit
                     cost += price
         planned_by_ai = bool(day)
+
         if not day:
             later_days = sum(length > 0 for _, length in windows[number:])
             max_stops = max(1, len(remaining) - later_days)
             for breaks in range(meals, -1, -1):
                 available = minutes - breaks * FOOD_MINUTES
-                day = _catalog_day(eligible, available, tags, None if budget is None else budget - spent,
-                                   people, max_leg, travel, origin, max_stops)
+                day = _catalog_day(
+                    remaining, available, tags,
+                    None if budget is None else budget - spent,
+                    people, max_leg, travel, origin, max_stops,
+                )
                 if day:
                     break
-        scheduled = _append_day(result, day, travel, city["id"], start, minutes, reasons if planned_by_ai else {},
-                                number, max_leg=max_leg, origin=origin, meals=meals)
+
+        scheduled = _append_day(
+            result, day, travel, city["id"], start, minutes,
+            reasons if planned_by_ai else {}, number,
+            max_leg=max_leg, origin=origin, meals=meals,
+        )
         if scheduled:
             scheduled["date"] = (first_day + timedelta(days=number - 1)).isoformat()
-            scheduled["weather"] = forecast
             ai_days += planned_by_ai
             stops = scheduled["steps"]
             used_ids = {step["id"] for step in stops}
             remaining = [p for p in remaining if p["id"] not in used_ids]
             spent += people * sum(step["price"] or 0 for step in stops)
+
     if ai_days:
         result["source"] = "ai" if ai_days == len(result["days"]) else "mixed"
     elif suggestion:
         result["ai_message"] = "Вариант ИИ не уложился в ограничения. Использован подбор по каталогу."
     if not result["days"]:
-        result["message"] = "Для доступного времени, погоды и бюджета подходящих остановок не нашлось."
+        result["message"] = "Для доступного времени и бюджета подходящих остановок не нашлось."
     elif len(result["days"]) < count:
-        result["message"] = "В расписании показаны дни, на которые удалось подобрать остановки с учётом времени, погоды и бюджета."
+        result["message"] = (
+            "В расписании показаны дни, на которые удалось подобрать "
+            "остановки с учётом времени и бюджета."
+        )
     return _totals(result)
 
 
@@ -534,6 +600,10 @@ def popular_plan(route_id):
     }
     travel = CityTravel(route["city_id"], list(places.values()), distances)
     for number, day in enumerate(days, 1):
-        minutes = max(DAY_MINUTES, engine.route_totals([day], None, travel_minutes=travel.minutes)[0])
-        _append_day(result, day, travel, route["city_id"], 600, minutes, {}, number, enforce_window=False)
+        minutes = max(
+            DAY_MINUTES,
+            engine.route_totals([day], None, travel_minutes=travel.minutes)[0],
+        )
+        _append_day(result, day, travel, route["city_id"], 600, minutes, {}, number,
+                    enforce_window=False)
     return _totals(result)
